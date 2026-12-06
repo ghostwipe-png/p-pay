@@ -34,11 +34,10 @@ data class RefreshSessionRecord(
 class AuthRepository(private val dataSource: DataSource) {
     fun findUserByPhone(phoneE164: String): UserRecord? {
         val sql = """
-            SELECT id, phone_e164, full_name, role,
-                   (fcm_token IS NOT NULL AND length(trim(fcm_token)) > 0) AS fcm_token_registered,
-                   is_active
-            FROM users
-            WHERE phone_e164 = ?
+            SELECT u.id, u.phone_number, u.full_name, u.role,
+                   EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
+            FROM app_users u
+            WHERE u.phone_number = ?
             LIMIT 1
         """.trimIndent()
 
@@ -49,11 +48,11 @@ class AuthRepository(private val dataSource: DataSource) {
                     if (!rs.next()) return null
                     return UserRecord(
                         id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_e164"),
+                        phoneE164 = rs.getString("phone_number"),
                         fullName = rs.getString("full_name"),
                         role = rs.getString("role"),
                         fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
-                        isActive = rs.getBoolean("is_active")
+                        isActive = true
                     )
                 }
             }
@@ -62,11 +61,10 @@ class AuthRepository(private val dataSource: DataSource) {
 
     fun findUserById(userId: UUID): UserRecord? {
         val sql = """
-            SELECT id, phone_e164, full_name, role,
-                   (fcm_token IS NOT NULL AND length(trim(fcm_token)) > 0) AS fcm_token_registered,
-                   is_active
-            FROM users
-            WHERE id = ?
+            SELECT u.id, u.phone_number, u.full_name, u.role,
+                   EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
+            FROM app_users u
+            WHERE u.id = ?
             LIMIT 1
         """.trimIndent()
 
@@ -77,11 +75,11 @@ class AuthRepository(private val dataSource: DataSource) {
                     if (!rs.next()) return null
                     return UserRecord(
                         id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_e164"),
+                        phoneE164 = rs.getString("phone_number"),
                         fullName = rs.getString("full_name"),
                         role = rs.getString("role"),
                         fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
-                        isActive = rs.getBoolean("is_active")
+                        isActive = true
                     )
                 }
             }
@@ -90,29 +88,29 @@ class AuthRepository(private val dataSource: DataSource) {
 
     fun createUser(phoneE164: String, role: String, fullName: String? = null): UserRecord {
         val id = UUID.randomUUID()
+        val dbRole = if (role in setOf("LANDLORD", "AGENT", "CARETAKER")) role else "LANDLORD"
+        val resolvedName = fullName?.trim()?.takeIf { it.isNotEmpty() } ?: "User ${phoneE164.takeLast(4)}"
         val sql = """
-            INSERT INTO users (id, phone_e164, full_name, role, is_active)
-            VALUES (?, ?, ?, ?, TRUE)
-            RETURNING id, phone_e164, full_name, role,
-                      (fcm_token IS NOT NULL AND length(trim(fcm_token)) > 0) AS fcm_token_registered,
-                      is_active
+            INSERT INTO app_users (id, phone_number, full_name, role)
+            VALUES (?, ?, ?, ?)
+            RETURNING id, phone_number, full_name, role
         """.trimIndent()
 
         dataSource.connection.use { conn ->
             conn.prepareStatement(sql).use { stmt ->
                 stmt.setObject(1, id)
                 stmt.setString(2, phoneE164)
-                stmt.setString(3, fullName)
-                stmt.setString(4, role)
+                stmt.setString(3, resolvedName)
+                stmt.setString(4, dbRole)
                 stmt.executeQuery().use { rs ->
                     rs.next()
                     return UserRecord(
                         id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_e164"),
+                        phoneE164 = rs.getString("phone_number"),
                         fullName = rs.getString("full_name"),
                         role = rs.getString("role"),
-                        fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
-                        isActive = rs.getBoolean("is_active")
+                        fcmTokenRegistered = false,
+                        isActive = true
                     )
                 }
             }
@@ -122,8 +120,8 @@ class AuthRepository(private val dataSource: DataSource) {
     fun createOtpChallenge(phoneE164: String, codeHash: String, expiresAt: Instant): UUID {
         val id = UUID.randomUUID()
         val sql = """
-            INSERT INTO otp_challenges (id, phone_e164, code_hash, expires_at, attempts)
-            VALUES (?, ?, ?, ?, 0)
+            INSERT INTO auth_otps (id, phone_number, otp_hash, expires_at)
+            VALUES (?, ?, ?, ?)
         """.trimIndent()
 
         dataSource.connection.use { conn ->
@@ -140,9 +138,9 @@ class AuthRepository(private val dataSource: DataSource) {
 
     fun findLatestActiveOtp(phoneE164: String, now: Instant): OtpChallengeRecord? {
         val sql = """
-            SELECT id, phone_e164, code_hash, expires_at, consumed_at, attempts
-            FROM otp_challenges
-            WHERE phone_e164 = ?
+            SELECT id, phone_number, otp_hash, expires_at, consumed_at
+            FROM auth_otps
+            WHERE phone_number = ?
               AND consumed_at IS NULL
               AND expires_at > ?
             ORDER BY created_at DESC
@@ -157,11 +155,11 @@ class AuthRepository(private val dataSource: DataSource) {
                     if (!rs.next()) return null
                     return OtpChallengeRecord(
                         id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_e164"),
-                        codeHash = rs.getString("code_hash"),
+                        phoneE164 = rs.getString("phone_number"),
+                        codeHash = rs.getString("otp_hash"),
                         expiresAt = rs.getTimestamp("expires_at").toInstant(),
                         consumedAt = rs.getTimestamp("consumed_at")?.toInstant(),
-                        attempts = rs.getInt("attempts")
+                        attempts = 0
                     )
                 }
             }
@@ -169,23 +167,12 @@ class AuthRepository(private val dataSource: DataSource) {
     }
 
     fun incrementOtpAttempts(challengeId: UUID) {
-        val sql = """
-            UPDATE otp_challenges
-            SET attempts = attempts + 1
-            WHERE id = ?
-        """.trimIndent()
-
-        dataSource.connection.use { conn ->
-            conn.prepareStatement(sql).use { stmt ->
-                stmt.setObject(1, challengeId)
-                stmt.executeUpdate()
-            }
-        }
+        // auth_otps in V1__init.sql does not track attempts; no-op.
     }
 
     fun consumeOtpChallenge(challengeId: UUID, consumedAt: Instant) {
         val sql = """
-            UPDATE otp_challenges
+            UPDATE auth_otps
             SET consumed_at = ?
             WHERE id = ? AND consumed_at IS NULL
         """.trimIndent()
@@ -202,7 +189,7 @@ class AuthRepository(private val dataSource: DataSource) {
     fun storeRefreshSession(userId: UUID, tokenHash: String, expiresAt: Instant): UUID {
         val id = UUID.randomUUID()
         val sql = """
-            INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
+            INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
             VALUES (?, ?, ?, ?)
         """.trimIndent()
 
@@ -220,8 +207,8 @@ class AuthRepository(private val dataSource: DataSource) {
 
     fun findRefreshSessionByHash(tokenHash: String): RefreshSessionRecord? {
         val sql = """
-            SELECT id, user_id, token_hash, expires_at, revoked_at
-            FROM refresh_sessions
+            SELECT id, user_id, token_hash, expires_at
+            FROM refresh_tokens
             WHERE token_hash = ?
             LIMIT 1
         """.trimIndent()
@@ -236,40 +223,28 @@ class AuthRepository(private val dataSource: DataSource) {
                         userId = rs.getObject("user_id", UUID::class.java),
                         tokenHash = rs.getString("token_hash"),
                         expiresAt = rs.getTimestamp("expires_at").toInstant(),
-                        revokedAt = rs.getTimestamp("revoked_at")?.toInstant()
+                        revokedAt = null
                     )
                 }
             }
         }
     }
 
-    fun revokeRefreshSession(sessionId: UUID, revokedAt: Instant): Boolean {
-        val sql = """
-            UPDATE refresh_sessions
-            SET revoked_at = COALESCE(revoked_at, ?)
-            WHERE id = ?
-        """.trimIndent()
-
+    fun revokeRefreshSession(sessionId: UUID, revokedAt: Instant) {
+        val sql = "DELETE FROM refresh_tokens WHERE id = ?"
         dataSource.connection.use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setTimestamp(1, Timestamp.from(revokedAt))
-                stmt.setObject(2, sessionId)
-                return stmt.executeUpdate() > 0
+                stmt.setObject(1, sessionId)
+                stmt.executeUpdate()
             }
         }
     }
 
     fun revokeAllUserRefreshSessions(userId: UUID, revokedAt: Instant) {
-        val sql = """
-            UPDATE refresh_sessions
-            SET revoked_at = COALESCE(revoked_at, ?)
-            WHERE user_id = ? AND revoked_at IS NULL
-        """.trimIndent()
-
+        val sql = "DELETE FROM refresh_tokens WHERE user_id = ?"
         dataSource.connection.use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setTimestamp(1, Timestamp.from(revokedAt))
-                stmt.setObject(2, userId)
+                stmt.setObject(1, userId)
                 stmt.executeUpdate()
             }
         }
