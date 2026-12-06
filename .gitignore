@@ -1,0 +1,11 @@
+﻿# P-Pay gitignore
+.env
+*.jks
+*.keystore
+google-services.json
+secrets.xml
+local.properties
+*.iml
+.gradle/
+build/
+.idea/
