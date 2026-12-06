@@ -1,11 +1,45 @@
-﻿# P-Pay gitignore
+﻿# Environment & secrets (never commit)
 .env
+.env.*
+!.env.example
+.neon/
+local.properties
+!android/local.properties.example
+secrets.xml
+**/secrets.xml
+google-services.json
+**/google-services.json
 *.jks
 *.keystore
-google-services.json
-secrets.xml
-local.properties
-*.iml
+*.p12
+*.pfx
+*.pem
+*.key
+service-account*.json
+
+# Gradle & build outputs
 .gradle/
-build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+!backend/gradle/wrapper/gradle-wrapper.jar
+!android/gradle/wrapper/gradle-wrapper.jar
+out/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.log
+hs_err_pid*
+
+# Editors & OS artifacts
 .idea/
+*.iml
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.DS_Store
+Thumbs.db

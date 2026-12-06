@@ -1,1 +1,6 @@
-﻿# sdk.dir=C\\:\\\\Users\\\\<you>\\\\AppData\\\\Local\\\\Android\\\\Sdk
+﻿sdk.dir=/path/to/Android/Sdk
+
+# Non-secret build configuration values (inject real SHA-256 SPKI pins & release signing in CI/local env)
+PPAY_API_BASE_URL=https://api.p-pay.example/
+PPAY_CERT_PIN_PRIMARY=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+PPAY_CERT_PIN_BACKUP=sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
