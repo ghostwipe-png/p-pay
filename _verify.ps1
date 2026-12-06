@@ -1,6 +1,7 @@
 ﻿# P-Pay tree verification
+# P-Pay tree verification
 param(
-    [string]$Root = "p-pay",
+    [string]$Root = $PSScriptRoot,
     [switch]$Verbose
 )
 
