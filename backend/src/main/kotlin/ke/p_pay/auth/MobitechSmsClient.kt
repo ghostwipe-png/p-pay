@@ -1,18 +1,13 @@
 package ke.p_pay.auth
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.contentType
-import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,11 +32,9 @@ class MobitechSmsClient(
 ) {
     private val logger = LoggerFactory.getLogger("MobitechSmsClient")
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = HttpClient(CIO) {
-        install(ContentNegotiation) {
-            json(json)
-        }
-    }
+    private val httpClient: HttpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(15))
+        .build()
 
     suspend fun sendOtpSms(e164Phone: String, code: String, ttlMinutes: Int = 5) {
         if (apiKey.isBlank()) {
@@ -50,24 +43,31 @@ class MobitechSmsClient(
         }
 
         val bodyText = "Your P-Pay verification code is $code. It expires in $ttlMinutes minutes."
-
-        val response = client.post(endpointUrl) {
-            header("h_api_key", apiKey.trim())
-            contentType(ContentType.Application.Json)
-            setBody(
-                MobitechSendSmsRequest(
-                    mobile = e164Phone,
-                    responseType = "json",
-                    senderName = senderId.trim(),
-                    serviceId = serviceId,
-                    message = bodyText
-                )
+        val payload = json.encodeToString(
+            MobitechSendSmsRequest(
+                mobile = e164Phone,
+                responseType = "json",
+                senderName = senderId.trim(),
+                serviceId = serviceId,
+                message = bodyText
             )
-        }
+        )
 
-        val rawBody = response.bodyAsText()
-        if (!response.status.isSuccess()) {
-            logger.error("Mobitech SMS failed with HTTP ${response.status.value}: $rawBody")
+        val request = HttpRequest.newBuilder()
+            .uri(URI.create(endpointUrl.trim()))
+            .timeout(Duration.ofSeconds(20))
+            .header("h_api_key", apiKey.trim())
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(payload))
+            .build()
+
+        val response = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).get()
+        val statusCodeHttp = response.statusCode()
+        val rawBody = response.body()
+
+        if (statusCodeHttp !in 200..299) {
+            logger.error("Mobitech SMS failed with HTTP $statusCodeHttp: $rawBody")
             throw IllegalStateException("Failed to send verification SMS")
         }
 
