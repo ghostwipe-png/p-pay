@@ -13,12 +13,13 @@ import org.slf4j.LoggerFactory
 
 class AuthService(
     private val authRepository: AuthRepository,
-    private val jwtService: JwtService
+    private val jwtService: JwtService,
+    private val mobitechSmsClient: MobitechSmsClient
 ) {
     private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val secureRandom = SecureRandom()
 
-    fun requestOtp(request: RequestOtpRequest): RequestOtpResponse {
+    suspend fun requestOtp(request: RequestOtpRequest): RequestOtpResponse {
         val normalizedPhone = PhoneNormalizer.normalizeKenyanPhone(request.phone)
             ?: throw ValidationException("Invalid Kenyan mobile phone number", "invalid_phone")
         val requestedRole = request.role?.trim()?.uppercase()
@@ -45,7 +46,13 @@ class AuthService(
             expiresAt = expiresAt
         )
 
-        logger.info("OTP challenge issued for phone ending in {}", normalizedPhone.takeLast(4))
+        mobitechSmsClient.sendOtpSms(
+            e164Phone = normalizedPhone,
+            code = code,
+            ttlMinutes = (OTP_TTL_SECONDS / 60L).toInt()
+        )
+
+        logger.info("OTP challenge issued and SMS dispatched for phone ending in {}", normalizedPhone.takeLast(4))
 
         return RequestOtpResponse(
             phone = normalizedPhone,
