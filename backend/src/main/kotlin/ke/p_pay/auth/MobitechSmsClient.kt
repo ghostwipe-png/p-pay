@@ -23,16 +23,17 @@ import org.slf4j.LoggerFactory
 @Serializable
 private data class MobitechSendSmsRequest(
     val mobile: String,
-    val message: String,
+    @SerialName("response_type") val responseType: String = "json",
     @SerialName("sender_name") val senderName: String,
-    @SerialName("service_id") val serviceId: Int = 0
+    @SerialName("service_id") val serviceId: Int = 0,
+    val message: String
 )
 
 class MobitechSmsClient(
     private val apiKey: String,
     private val senderId: String = "FULL_CIRCLE",
     private val serviceId: Int = 0,
-    private val endpointUrl: String = "https://textapi.mobitechtechnologies.com/sms/sendsms"
+    private val endpointUrl: String = "https://app.mobitechtechnologies.com/sms/sendsms"
 ) {
     private val logger = LoggerFactory.getLogger("MobitechSmsClient")
     private val json = Json { ignoreUnknownKeys = true }
@@ -48,7 +49,6 @@ class MobitechSmsClient(
             return
         }
 
-        val recipient = e164Phone.removePrefix("+")
         val bodyText = "Your P-Pay verification code is $code. It expires in $ttlMinutes minutes."
 
         val response = client.post(endpointUrl) {
@@ -56,10 +56,11 @@ class MobitechSmsClient(
             contentType(ContentType.Application.Json)
             setBody(
                 MobitechSendSmsRequest(
-                    mobile = recipient,
-                    message = bodyText,
+                    mobile = e164Phone,
+                    responseType = "json",
                     senderName = senderId.trim(),
-                    serviceId = serviceId
+                    serviceId = serviceId,
+                    message = bodyText
                 )
             )
         }
@@ -96,7 +97,7 @@ class MobitechSmsClient(
             ?: (rootObj["description"] as? JsonPrimitive)?.contentOrNull
 
         if (statusCode != null && statusCode !in setOf(1000, 200, 0)) {
-            return statusDesc ?: "Gateway status_code=$statusCode"
+            return "$statusCode - ${statusDesc ?: "Gateway error"}"
         }
 
         return null
