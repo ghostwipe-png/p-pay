@@ -15,11 +15,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import org.slf4j.LoggerFactory
 
 @Serializable
@@ -89,15 +87,14 @@ class MobitechSmsClient(
             else -> return null
         }
 
-        val statusCode = (rootObj["status_code"] as? JsonPrimitive)?.intOrNull
-            ?: (rootObj["statusCode"] as? JsonPrimitive)?.intOrNull
-            ?: (rootObj["code"] as? JsonPrimitive)?.intOrNull
+        val statusCode = (rootObj["status_code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            ?: (rootObj["statusCode"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            ?: (rootObj["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
 
         val statusDesc = (rootObj["status_desc"] as? JsonPrimitive)?.contentOrNull
             ?: (rootObj["message"] as? JsonPrimitive)?.contentOrNull
             ?: (rootObj["description"] as? JsonPrimitive)?.contentOrNull
 
-        // Mobitech returns HTTP 200 even on application-level errors (e.g., status_code != 1000 / 200)
         if (statusCode != null && statusCode !in setOf(1000, 200, 0)) {
             return statusDesc ?: "Gateway status_code=$statusCode"
         }
