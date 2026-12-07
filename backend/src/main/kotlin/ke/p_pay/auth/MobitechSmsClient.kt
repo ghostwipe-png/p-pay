@@ -14,6 +14,12 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import org.slf4j.LoggerFactory
 
 @Serializable
@@ -31,9 +37,10 @@ class MobitechSmsClient(
     private val endpointUrl: String = "https://textapi.mobitechtechnologies.com/sms/sendsms"
 ) {
     private val logger = LoggerFactory.getLogger("MobitechSmsClient")
+    private val json = Json { ignoreUnknownKeys = true }
     private val client = HttpClient(CIO) {
         install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
+            json(json)
         }
     }
 
@@ -42,7 +49,7 @@ class MobitechSmsClient(
             logger.warn("MOBITECH_API_KEY is blank; skipping live SMS dispatch")
             return
         }
-        // Strip leading '+' if Mobitech expects digits like 2547...
+
         val recipient = e164Phone.removePrefix("+")
         val bodyText = "Your P-Pay verification code is $code. It expires in $ttlMinutes minutes."
 
@@ -64,6 +71,37 @@ class MobitechSmsClient(
             logger.error("Mobitech SMS failed with HTTP ${response.status.value}: $rawBody")
             throw IllegalStateException("Failed to send verification SMS")
         }
-        logger.info("Mobitech SMS dispatched for ${e164Phone.take(6)}***")
+
+        val gatewayError = parseGatewayError(rawBody)
+        if (gatewayError != null) {
+            logger.error("Mobitech SMS rejected for ${e164Phone.take(6)}***: $gatewayError | raw=$rawBody")
+            throw IllegalStateException("Failed to send verification SMS: $gatewayError")
+        }
+
+        logger.info("Mobitech SMS response for ${e164Phone.take(6)}***: $rawBody")
+    }
+
+    private fun parseGatewayError(rawBody: String): String? {
+        val parsed = runCatching { json.parseToJsonElement(rawBody) }.getOrNull() ?: return null
+        val rootObj: JsonObject = when (parsed) {
+            is JsonObject -> parsed
+            is JsonArray -> parsed.firstOrNull() as? JsonObject ?: return null
+            else -> return null
+        }
+
+        val statusCode = (rootObj["status_code"] as? JsonPrimitive)?.intOrNull
+            ?: (rootObj["statusCode"] as? JsonPrimitive)?.intOrNull
+            ?: (rootObj["code"] as? JsonPrimitive)?.intOrNull
+
+        val statusDesc = (rootObj["status_desc"] as? JsonPrimitive)?.contentOrNull
+            ?: (rootObj["message"] as? JsonPrimitive)?.contentOrNull
+            ?: (rootObj["description"] as? JsonPrimitive)?.contentOrNull
+
+        // Mobitech returns HTTP 200 even on application-level errors (e.g., status_code != 1000 / 200)
+        if (statusCode != null && statusCode !in setOf(1000, 200, 0)) {
+            return statusDesc ?: "Gateway status_code=$statusCode"
+        }
+
+        return null
     }
 }
