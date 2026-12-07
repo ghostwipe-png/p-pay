@@ -78,7 +78,9 @@ fun Application.module() {
     val mobitechSmsClient = MobitechSmsClient(
         apiKey = System.getenv("MOBITECH_API_KEY").orEmpty(),
         senderId = System.getenv("MOBITECH_SENDER_ID")?.takeIf { it.isNotBlank() } ?: "FULL_CIRCLE",
-        serviceId = System.getenv("MOBITECH_SERVICE_ID")?.toIntOrNull() ?: 0
+        serviceId = System.getenv("MOBITECH_SERVICE_ID")?.toIntOrNull() ?: 0,
+        endpointUrl = System.getenv("MOBITECH_ENDPOINT_URL")?.takeIf { it.isNotBlank() }
+            ?: "https://app.mobitechtechnologies.com/sms/sendsms"
     )
     val authRepository = AuthRepository(runtimeDataSource)
     val authService = AuthService(
