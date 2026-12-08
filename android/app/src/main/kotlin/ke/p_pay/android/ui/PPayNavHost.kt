@@ -57,9 +57,11 @@ fun PPayNavHost(
             AuthScreen(
                 uiState = authState,
                 onPhoneChanged = authViewModel::onPhoneChanged,
+                onEmailChanged = authViewModel::onEmailChanged,
                 onRoleSelected = authViewModel::onRoleSelected,
                 onOtpCodeChanged = authViewModel::onOtpCodeChanged,
                 onRequestOtp = authViewModel::requestOtp,
+                onResendOtp = authViewModel::resendOtp,
                 onVerifyOtp = authViewModel::verifyOtp,
                 onClearMessages = authViewModel::clearMessages
             )
