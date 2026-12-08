@@ -6,7 +6,7 @@ import io.ktor.server.plugins.calllogging.CallLogging
 import ke.p_pay.auth.AuthRepository
 import ke.p_pay.auth.AuthService
 import ke.p_pay.auth.JwtService
-import ke.p_pay.auth.MobitechSmsClient
+import ke.p_pay.auth.ResendEmailClient
 import ke.p_pay.auth.authRoutes
 import ke.p_pay.config.AppConfig
 import ke.p_pay.config.DatabaseConfig
@@ -75,18 +75,18 @@ fun Application.module() {
     configureHealthCheck(runtimeDataSource)
 
     val jwtService = JwtService(config, keyPair)
-    val mobitechSmsClient = MobitechSmsClient(
-        apiKey = System.getenv("MOBITECH_API_KEY").orEmpty(),
-        senderId = System.getenv("MOBITECH_SENDER_ID")?.takeIf { it.isNotBlank() } ?: "FULL_CIRCLE",
-        serviceId = System.getenv("MOBITECH_SERVICE_ID")?.toIntOrNull() ?: 0,
-        endpointUrl = System.getenv("MOBITECH_ENDPOINT_URL")?.takeIf { it.isNotBlank() }
-            ?: "https://app.mobitechtechnologies.com/sms/sendsms"
+    val resendEmailClient = ResendEmailClient(
+        apiKey = System.getenv("RESEND_API_KEY").orEmpty(),
+        fromAddress = System.getenv("RESEND_FROM_EMAIL")?.takeIf { it.isNotBlank() }
+            ?: "P-Pay <noreply@opinionplus.online>",
+        endpointUrl = System.getenv("RESEND_ENDPOINT_URL")?.takeIf { it.isNotBlank() }
+            ?: "https://api.resend.com/emails"
     )
     val authRepository = AuthRepository(runtimeDataSource)
     val authService = AuthService(
         authRepository = authRepository,
         jwtService = jwtService,
-        mobitechSmsClient = mobitechSmsClient
+        resendEmailClient = resendEmailClient
     )
 
     val userRepository = UserRepository(runtimeDataSource)

@@ -21,7 +21,7 @@ android {
         buildConfigField(
             "String",
             "API_BASE_URL",
-            "\"https://api.p-pay.ke/api/v1\""
+            "\"https://p-pay-jmrs.onrender.com/api/v1/\""
         )
     }
 
@@ -30,7 +30,7 @@ android {
             buildConfigField(
                 "String",
                 "API_BASE_URL",
-                "\"http://10.0.2.2:8080/api/v1\""
+                "\"https://p-pay-jmrs.onrender.com/api/v1/\""
             )
             isMinifyEnabled = false
         }

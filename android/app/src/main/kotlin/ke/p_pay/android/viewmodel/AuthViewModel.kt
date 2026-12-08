@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 
 data class AuthUiState(
     val phone: String = "",
+    val email: String = "",
     val selectedRole: String = "LANDLORD",
     val otpCode: String = "",
     val otpSent: Boolean = false,
@@ -53,6 +54,12 @@ class AuthViewModel(
         }
     }
 
+    fun onEmailChanged(value: String) {
+        _uiState.update {
+            it.copy(email = value, errorMessage = null, statusMessage = null)
+        }
+    }
+
     fun onRoleSelected(role: String) {
         val normalized = role.trim().uppercase().takeIf {
             it in setOf("LANDLORD", "AGENT", "TENANT")
@@ -70,8 +77,14 @@ class AuthViewModel(
 
     fun requestOtp() {
         val cleanPhone = _uiState.value.phone.trim()
-        if (cleanPhone.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Enter a valid phone number.") }
+        val cleanEmail = _uiState.value.email.trim().lowercase()
+
+        if (cleanPhone.isEmpty() && cleanEmail.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid phone number or email address.") }
+            return
+        }
+        if (cleanEmail.isNotEmpty() && !isValidEmail(cleanEmail)) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
             return
         }
 
@@ -80,12 +93,17 @@ class AuthViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
-                val res = apiClient.requestOtp(phone = cleanPhone, role = roleToSend)
+                val res = apiClient.requestOtp(
+                    phone = cleanPhone,
+                    role = roleToSend,
+                    email = cleanEmail.ifEmpty { null }
+                )
+                val targetLabel = if (cleanEmail.isNotEmpty()) cleanEmail else cleanPhone
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         otpSent = true,
-                        statusMessage = res.message
+                        statusMessage = res.message ?: "Verification code sent to $targetLabel."
                     )
                 }
             } catch (ex: ApiException) {
@@ -100,18 +118,28 @@ class AuthViewModel(
         }
     }
 
+    fun resendOtp() {
+        requestOtp()
+    }
+
     fun verifyOtp() {
         val cleanPhone = _uiState.value.phone.trim()
+        val cleanEmail = _uiState.value.email.trim().lowercase()
         val cleanCode = _uiState.value.otpCode.trim()
-        if (cleanPhone.isEmpty() || cleanCode.length < 4) {
-            _uiState.update { it.copy(errorMessage = "Enter phone number and verification code.") }
+
+        if ((cleanPhone.isEmpty() && cleanEmail.isEmpty()) || cleanCode.length < 4) {
+            _uiState.update { it.copy(errorMessage = "Enter email or phone number and verification code.") }
             return
         }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
             try {
-                val auth = apiClient.verifyOtp(phone = cleanPhone, code = cleanCode)
+                val auth = apiClient.verifyOtp(
+                    phone = cleanPhone,
+                    code = cleanCode,
+                    email = cleanEmail.ifEmpty { null }
+                )
                 app.syncFcmTokenIfAuthenticated()
                 _uiState.update {
                     it.copy(
@@ -147,6 +175,9 @@ class AuthViewModel(
     fun clearMessages() {
         _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
     }
+
+    private fun isValidEmail(email: String): Boolean =
+        email.matches(Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))
 
     class Factory(private val app: PPayApplication) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

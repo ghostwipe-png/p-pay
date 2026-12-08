@@ -10,20 +10,24 @@ data class ApiErrorResponse(
 
 @Serializable
 data class RequestOtpRequest(
-    val phone: String,
-    val role: String? = null
+    val phone: String = "",
+    val role: String? = null,
+    val email: String? = null
 )
 
 @Serializable
 data class RequestOtpResponse(
-    val message: String,
-    val expiresInSeconds: Long? = null
+    val phone: String? = null,
+    val expiresInSeconds: Long? = null,
+    val deliveryChannel: String? = null,
+    val message: String? = null
 )
 
 @Serializable
 data class VerifyOtpRequest(
-    val phone: String,
-    val code: String
+    val phone: String = "",
+    val code: String,
+    val email: String? = null
 )
 
 @Serializable
@@ -39,12 +43,17 @@ data class LogoutRequest(
 @Serializable
 data class UserDto(
     val id: String,
-    val phoneE164: String,
+    val phone: String? = null,
+    val phoneE164: String? = null,
     val fullName: String? = null,
     val email: String? = null,
     val role: String,
-    val isActive: Boolean
-)
+    val isActive: Boolean = true,
+    val fcmTokenRegistered: Boolean = false
+) {
+    val resolvedPhone: String
+        get() = phoneE164 ?: phone.orEmpty()
+}
 
 @Serializable
 data class AuthTokenResponse(

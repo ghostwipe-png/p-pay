@@ -5,6 +5,8 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.ServerResponseException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.logging.LogLevel
@@ -12,6 +14,7 @@ import io.ktor.client.plugins.logging.Logger
 import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -52,12 +55,13 @@ sealed class ApiException(
 
 class PPayApiClient(
     private val tokenStore: TokenStore,
-    private val baseUrl: String = BuildConfig.API_BASE_URL
+    private val baseUrl: String = BuildConfig.API_BASE_URL.ifBlank { "https://p-pay-jmrs.onrender.com/api/v1/" }
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         isLenient = true
+        coerceInputValues = true
     }
 
     private val refreshMutex = Mutex()
@@ -65,10 +69,17 @@ class PPayApiClient(
     private val httpClient = HttpClient(OkHttp) {
         engine {
             config {
-                connectTimeout(15, TimeUnit.SECONDS)
-                readTimeout(30, TimeUnit.SECONDS)
-                writeTimeout(30, TimeUnit.SECONDS)
+                connectTimeout(30, TimeUnit.SECONDS)
+                readTimeout(45, TimeUnit.SECONDS)
+                writeTimeout(45, TimeUnit.SECONDS)
+                retryOnConnectionFailure(true)
             }
+        }
+
+        install(HttpTimeout) {
+            connectTimeoutMillis = 30_000
+            requestTimeoutMillis = 45_000
+            socketTimeoutMillis = 45_000
         }
 
         install(ContentNegotiation) {
@@ -99,8 +110,8 @@ class PPayApiClient(
                         val code = cause.response.status.value
                         val parsedMessage = runCatching {
                             val raw = cause.response.bodyAsText()
-                            json.decodeFromString(ApiErrorResponse.serializer(), raw).message
-                                ?: json.decodeFromString(ApiErrorResponse.serializer(), raw).error
+                            val err = json.decodeFromString(ApiErrorResponse.serializer(), raw)
+                            err.message ?: err.error
                         }.getOrNull()?.takeIf { it.isNotBlank() }
 
                         throw when (code) {
@@ -116,6 +127,20 @@ class PPayApiClient(
                                 ApiException.Server(parsedMessage ?: "Request failed ($code)", code, cause)
                         }
                     }
+                    is ServerResponseException -> {
+                        val code = cause.response.status.value
+                        val parsedMessage = runCatching {
+                            val raw = cause.response.bodyAsText()
+                            val err = json.decodeFromString(ApiErrorResponse.serializer(), raw)
+                            err.message ?: err.error
+                        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+                        throw ApiException.Server(
+                            parsedMessage ?: "Server error ($code). Please try again.",
+                            code,
+                            cause
+                        )
+                    }
                     is IOException -> throw ApiException.Network(cause = cause)
                     else -> throw ApiException.Server(cause.message ?: "Unexpected error", 500, cause)
                 }
@@ -123,14 +148,31 @@ class PPayApiClient(
         }
     }
 
-    suspend fun requestOtp(phone: String, role: String? = null): RequestOtpResponse =
-        httpClient.post("auth/request-otp") {
-            setBody(RequestOtpRequest(phone = phone, role = role))
+    suspend fun requestOtp(
+        phone: String,
+        role: String? = null,
+        email: String? = null
+    ): RequestOtpResponse =
+        httpClient.post("auth/otp/request") {
+            setBody(RequestOtpRequest(phone = phone, role = role, email = email))
         }.body()
 
-    suspend fun verifyOtp(phone: String, code: String): AuthTokenResponse {
-        val auth = httpClient.post("auth/verify-otp") {
-            setBody(VerifyOtpRequest(phone = phone, code = code))
+    suspend fun resendOtp(
+        phone: String,
+        role: String? = null,
+        email: String? = null
+    ): RequestOtpResponse =
+        httpClient.post("auth/otp/resend") {
+            setBody(RequestOtpRequest(phone = phone, role = role, email = email))
+        }.body()
+
+    suspend fun verifyOtp(
+        phone: String,
+        code: String,
+        email: String? = null
+    ): AuthTokenResponse {
+        val auth = httpClient.post("auth/otp/verify") {
+            setBody(VerifyOtpRequest(phone = phone, code = code, email = email))
         }.body<AuthTokenResponse>()
 
         tokenStore.saveSession(
@@ -139,14 +181,17 @@ class PPayApiClient(
                 refreshToken = auth.refreshToken,
                 userId = auth.user.id,
                 role = auth.user.role,
-                phoneE164 = auth.user.phoneE164
+                phoneE164 = auth.user.resolvedPhone
             )
         )
         return auth
     }
 
-    suspend fun refreshSessionIfNeeded(): Boolean = refreshMutex.withLock {
+    suspend fun refreshSessionIfNeeded(failedAccessToken: String? = null): Boolean = refreshMutex.withLock {
         val current = tokenStore.currentSession() ?: return@withLock false
+        if (failedAccessToken != null && current.accessToken != failedAccessToken) {
+            return@withLock true
+        }
         return@withLock try {
             val refreshed = httpClient.post("auth/refresh") {
                 setBody(RefreshTokenRequest(refreshToken = current.refreshToken))
@@ -158,7 +203,7 @@ class PPayApiClient(
                     refreshToken = refreshed.refreshToken,
                     userId = refreshed.user.id,
                     role = refreshed.user.role,
-                    phoneE164 = refreshed.user.phoneE164
+                    phoneE164 = refreshed.user.resolvedPhone
                 )
             )
             true
@@ -187,17 +232,19 @@ class PPayApiClient(
         authenticatedPut("users/me", UpdateProfileRequest(fullName = fullName, email = email))
 
     suspend fun updateFcmToken(fcmToken: String): UserDto =
-        authenticatedPut("users/me/fcm-token", UpdateFcmTokenRequest(fcmToken = fcmToken))
+        authenticatedPost("users/me/fcm-token", UpdateFcmTokenRequest(fcmToken = fcmToken))
 
     suspend fun listProperties(): PropertyListResponse = authenticatedGet("properties")
 
     suspend fun createProperty(request: CreatePropertyRequest): PropertyDto =
         authenticatedPost("properties", request)
 
-    suspend fun listUnits(propertyId: String? = null): UnitListResponse {
-        val path = if (!propertyId.isNullOrBlank()) "units?propertyId=$propertyId" else "units"
-        return authenticatedGet(path)
-    }
+    suspend fun listUnits(propertyId: String? = null): UnitListResponse =
+        authenticatedGet("units") {
+            if (!propertyId.isNullOrBlank()) {
+                parameter("propertyId", propertyId)
+            }
+        }
 
     suspend fun createUnit(request: CreateUnitRequest): UnitDto =
         authenticatedPost("units", request)
@@ -207,10 +254,12 @@ class PPayApiClient(
     suspend fun createLease(request: CreateLeaseRequest): LeaseDto =
         authenticatedPost("leases", request)
 
-    suspend fun listInvoices(leaseId: String? = null): InvoiceListResponse {
-        val path = if (!leaseId.isNullOrBlank()) "invoices?leaseId=$leaseId" else "invoices"
-        return authenticatedGet(path)
-    }
+    suspend fun listInvoices(leaseId: String? = null): InvoiceListResponse =
+        authenticatedGet("invoices") {
+            if (!leaseId.isNullOrBlank()) {
+                parameter("leaseId", leaseId)
+            }
+        }
 
     suspend fun createInvoice(request: CreateInvoiceRequest): InvoiceDto =
         authenticatedPost("invoices", request)
@@ -233,12 +282,15 @@ class PPayApiClient(
 
     suspend fun getArrearsReport(): ArrearsReportDto = authenticatedGet("reports/arrears")
 
-    private suspend inline fun <reified T> authenticatedGet(path: String): T =
-        executeWithAutoRefresh { token ->
-            httpClient.get(path) {
-                bearerAuth(token)
-            }.body()
-        }
+    private suspend inline fun <reified T> authenticatedGet(
+        path: String,
+        crossinline configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {}
+    ): T = executeWithAutoRefresh { token ->
+        httpClient.get(path) {
+            bearerAuth(token)
+            configure()
+        }.body()
+    }
 
     private suspend inline fun <reified Req, reified Res> authenticatedPost(path: String, bodyPayload: Req): Res =
         executeWithAutoRefresh { token ->
@@ -261,9 +313,9 @@ class PPayApiClient(
         return try {
             block(session.accessToken)
         } catch (ex: ApiException.Unauthorized) {
-            val refreshed = refreshSessionIfNeeded()
+            val refreshed = refreshSessionIfNeeded(failedAccessToken = session.accessToken)
             if (!refreshed) {
-                throw ApiException.Unauthorized()
+                throw ApiException.Unauthorized(ex.message ?: "Session expired. Please sign in again.")
             }
             val nextSession = tokenStore.currentSession() ?: throw ApiException.Unauthorized()
             block(nextSession.accessToken)

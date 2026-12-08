@@ -36,9 +36,11 @@ import ke.p_pay.android.viewmodel.AuthUiState
 fun AuthScreen(
     uiState: AuthUiState,
     onPhoneChanged: (String) -> Unit,
+    onEmailChanged: (String) -> Unit,
     onRoleSelected: (String) -> Unit,
     onOtpCodeChanged: (String) -> Unit,
     onRequestOtp: () -> Unit,
+    onResendOtp: () -> Unit = onRequestOtp,
     onVerifyOtp: () -> Unit,
     onClearMessages: () -> Unit
 ) {
@@ -115,10 +117,20 @@ fun AuthScreen(
                         value = uiState.phone,
                         onValueChange = onPhoneChanged,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Phone Number (+2547... or 07...)") },
+                        label = { Text("Phone Number (07..., 011..., or +254...)") },
                         singleLine = true,
                         enabled = !uiState.isLoading,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    )
+
+                    OutlinedTextField(
+                        value = uiState.email,
+                        onValueChange = onEmailChanged,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Email Address (for verification code)") },
+                        singleLine = true,
+                        enabled = !uiState.isLoading,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
                     )
 
                     if (!uiState.otpSent) {
@@ -136,15 +148,21 @@ fun AuthScreen(
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                             } else {
-                                Text("Request Verification Code")
+                                Text("Send Verification Code via Email")
                             }
                         }
                     } else {
+                        Text(
+                            text = "Enter the 6-digit code sent to ${uiState.email.ifBlank { "your email" }}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         OutlinedTextField(
                             value = uiState.otpCode,
                             onValueChange = onOtpCodeChanged,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("OTP Code") },
+                            label = { Text("Email OTP Code") },
                             singleLine = true,
                             enabled = !uiState.isLoading,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
@@ -169,11 +187,11 @@ fun AuthScreen(
                         }
 
                         OutlinedButton(
-                            onClick = onRequestOtp,
+                            onClick = onResendOtp,
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !uiState.isLoading
                         ) {
-                            Text("Resend OTP Code")
+                            Text("Resend Code to Email")
                         }
                     }
                 }

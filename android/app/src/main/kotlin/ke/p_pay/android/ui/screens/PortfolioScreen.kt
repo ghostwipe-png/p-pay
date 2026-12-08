@@ -141,7 +141,7 @@ fun PortfolioScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${uiState.profile?.phoneE164 ?: "Account"} • ${uiState.profile?.role ?: "USER"}",
+                            text = "${uiState.profile?.resolvedPhone?.ifBlank { null } ?: "Account"} • ${uiState.profile?.role ?: "USER"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -308,7 +308,7 @@ fun PortfolioScreen(
                                 value = leaseTenantPhone,
                                 onValueChange = { leaseTenantPhone = it },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Tenant Phone (+2547...)") },
+                                label = { Text("Tenant Phone (07..., 011..., or +254...)") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
                             )

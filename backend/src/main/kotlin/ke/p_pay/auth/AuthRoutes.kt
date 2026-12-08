@@ -14,7 +14,13 @@ fun Route.authRoutes(authService: AuthService) {
         rateLimit(OtpRateLimit) {
             post("/otp/request") {
                 val request = call.receive<RequestOtpRequest>()
-                val response = authService.requestOtp(request)
+                val response = authService.requestOtp(request, isResend = false)
+                call.respond(HttpStatusCode.Accepted, response)
+            }
+
+            post("/otp/resend") {
+                val request = call.receive<RequestOtpRequest>()
+                val response = authService.requestOtp(request, isResend = true)
                 call.respond(HttpStatusCode.Accepted, response)
             }
         }

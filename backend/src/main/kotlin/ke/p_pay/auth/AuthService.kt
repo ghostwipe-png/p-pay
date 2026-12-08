@@ -14,25 +14,47 @@ import org.slf4j.LoggerFactory
 class AuthService(
     private val authRepository: AuthRepository,
     private val jwtService: JwtService,
-    private val mobitechSmsClient: MobitechSmsClient
+    private val resendEmailClient: ResendEmailClient
 ) {
     private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val secureRandom = SecureRandom()
 
-    suspend fun requestOtp(request: RequestOtpRequest): RequestOtpResponse {
-        val normalizedPhone = PhoneNormalizer.normalizeKenyanPhone(request.phone)
-            ?: throw ValidationException("Invalid Kenyan mobile phone number", "invalid_phone")
+    suspend fun requestOtp(request: RequestOtpRequest, isResend: Boolean = false): RequestOtpResponse {
+        val rawInput = request.phone.trim()
+        val emailFromRequest = request.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: rawInput.takeIf { it.contains("@") }?.lowercase()
+
+        val normalizedPhone: String
+        val existingUser: UserRecord?
+
+        if (emailFromRequest != null && !rawInput.startsWith("+") && !rawInput.matches(Regex("^0\\d{8,9}$"))) {
+            validateEmail(emailFromRequest)
+            existingUser = authRepository.findUserByEmail(emailFromRequest)
+            normalizedPhone = existingUser?.phoneE164 ?: syntheticPhoneKeyForEmail(emailFromRequest)
+        } else {
+            normalizedPhone = PhoneNormalizer.normalizeKenyanPhone(rawInput)
+                ?: throw ValidationException("Invalid Kenyan mobile phone number", "invalid_phone")
+            existingUser = authRepository.findUserByPhone(normalizedPhone)
+        }
+
         val requestedRole = request.role?.trim()?.uppercase()
         if (requestedRole != null && requestedRole !in ALLOWED_ROLES) {
             throw ValidationException("Role must be LANDLORD, AGENT, or TENANT")
         }
 
-        val existingUser = authRepository.findUserByPhone(normalizedPhone)
         if (existingUser != null && !existingUser.isActive) {
             throw ForbiddenException("Account is suspended")
         }
         if (existingUser != null && requestedRole != null && existingUser.role != requestedRole) {
-            throw ConflictException("Phone number is already registered with a different role")
+            throw ConflictException("Account is already registered with a different role")
+        }
+
+        val recipientEmail = emailFromRequest ?: existingUser?.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: throw ValidationException("Email address is required to send the verification code", "missing_email")
+        validateEmail(recipientEmail)
+
+        if (existingUser != null && existingUser.email.isNullOrBlank()) {
+            authRepository.updateUserEmail(existingUser.id, recipientEmail)
         }
 
         val code = generateSixDigitCode()
@@ -46,24 +68,39 @@ class AuthService(
             expiresAt = expiresAt
         )
 
-        mobitechSmsClient.sendOtpSms(
-            e164Phone = normalizedPhone,
+        resendEmailClient.sendOtpEmail(
+            recipientEmail = recipientEmail,
             code = code,
-            ttlMinutes = (OTP_TTL_SECONDS / 60L).toInt()
+            ttlMinutes = (OTP_TTL_SECONDS / 60L).toInt(),
+            isResend = isResend
         )
 
-        logger.info("OTP challenge issued and SMS dispatched for phone ending in {}", normalizedPhone.takeLast(4))
+        logger.info(
+            "OTP challenge issued (resend={}) and emailed for {}",
+            isResend,
+            maskEmail(recipientEmail)
+        )
 
         return RequestOtpResponse(
             phone = normalizedPhone,
             expiresInSeconds = OTP_TTL_SECONDS.toInt(),
-            deliveryChannel = "SMS"
+            deliveryChannel = "EMAIL"
         )
     }
 
     fun verifyOtp(request: VerifyOtpRequest): TokenPairResponse {
-        val normalizedPhone = PhoneNormalizer.normalizeKenyanPhone(request.phone)
-            ?: throw ValidationException("Invalid Kenyan mobile phone number", "invalid_phone")
+        val rawInput = request.phone.trim()
+        val emailFromRequest = request.email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: rawInput.takeIf { it.contains("@") }?.lowercase()
+
+        val normalizedPhone = if (emailFromRequest != null && !rawInput.startsWith("+") && !rawInput.matches(Regex("^0\\d{8,9}$"))) {
+            authRepository.findUserByEmail(emailFromRequest)?.phoneE164
+                ?: syntheticPhoneKeyForEmail(emailFromRequest)
+        } else {
+            PhoneNormalizer.normalizeKenyanPhone(rawInput)
+                ?: throw ValidationException("Invalid Kenyan mobile phone number", "invalid_phone")
+        }
+
         val cleanCode = request.code.trim()
         if (!cleanCode.matches(Regex("^\\d{6}$"))) {
             throw ValidationException("OTP code must be a 6-digit number")
@@ -91,10 +128,19 @@ class AuthService(
         authRepository.consumeOtpChallenge(challenge.id, now)
 
         val user = authRepository.findUserByPhone(normalizedPhone)
-            ?: authRepository.createUser(phoneE164 = normalizedPhone, role = "LANDLORD")
+            ?: (emailFromRequest?.let { authRepository.findUserByEmail(it) })
+            ?: authRepository.createUser(
+                phoneE164 = normalizedPhone,
+                role = "LANDLORD",
+                email = emailFromRequest
+            )
 
         if (!user.isActive) {
             throw ForbiddenException("Account is suspended")
+        }
+
+        if (emailFromRequest != null && user.email.isNullOrBlank()) {
+            authRepository.updateUserEmail(user.id, emailFromRequest)
         }
 
         val tokens = jwtService.issueTokenPair(user.id, user.role)
@@ -180,6 +226,26 @@ class AuthService(
         authRepository.revokeRefreshSession(session.id, Instant.now())
     }
 
+    private fun validateEmail(email: String) {
+        if (!email.matches(Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"))) {
+            throw ValidationException("Invalid email address", "invalid_email")
+        }
+    }
+
+    private fun syntheticPhoneKeyForEmail(email: String): String {
+        val hex = MessageDigest.getInstance("SHA-256")
+            .digest(email.trim().lowercase().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(12)
+        return "email:$hex"
+    }
+
+    private fun maskEmail(email: String): String {
+        val parts = email.split("@", limit = 2)
+        if (parts.size != 2) return "***"
+        return "${parts[0].take(2)}***@${parts[1]}"
+    }
+
     private fun generateSixDigitCode(): String {
         val value = secureRandom.nextInt(1_000_000)
         return "%06d".format(value)
@@ -196,7 +262,8 @@ class AuthService(
         phone = phoneE164,
         fullName = fullName,
         role = role,
-        fcmTokenRegistered = fcmTokenRegistered
+        fcmTokenRegistered = fcmTokenRegistered,
+        email = email
     )
 
     companion object {

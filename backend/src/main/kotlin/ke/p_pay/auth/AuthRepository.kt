@@ -1,5 +1,6 @@
 package ke.p_pay.auth
 
+import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
@@ -8,6 +9,7 @@ import javax.sql.DataSource
 data class UserRecord(
     val id: UUID,
     val phoneE164: String,
+    val email: String? = null,
     val fullName: String?,
     val role: String,
     val fcmTokenRegistered: Boolean,
@@ -32,72 +34,134 @@ data class RefreshSessionRecord(
 )
 
 class AuthRepository(private val dataSource: DataSource) {
+    @Volatile
+    private var supportsEmailColumn: Boolean = true
+
     fun findUserByPhone(phoneE164: String): UserRecord? {
-        val sql = """
+        if (supportsEmailColumn) {
+            val sqlWithEmail = """
+                SELECT u.id, u.phone_number, u.email, u.full_name, u.role,
+                       EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
+                FROM app_users u
+                WHERE u.phone_number = ?
+                LIMIT 1
+            """.trimIndent()
+
+            try {
+                return querySingleUser(sqlWithEmail, phoneE164, includeEmail = true)
+            } catch (_: SQLException) {
+                supportsEmailColumn = false
+            }
+        }
+
+        val fallbackSql = """
             SELECT u.id, u.phone_number, u.full_name, u.role,
                    EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
             FROM app_users u
             WHERE u.phone_number = ?
             LIMIT 1
         """.trimIndent()
+        return querySingleUser(fallbackSql, phoneE164, includeEmail = false)
+    }
 
-        dataSource.connection.use { conn ->
-            conn.prepareStatement(sql).use { stmt ->
-                stmt.setString(1, phoneE164)
-                stmt.executeQuery().use { rs ->
-                    if (!rs.next()) return null
-                    return UserRecord(
-                        id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_number"),
-                        fullName = rs.getString("full_name"),
-                        role = rs.getString("role"),
-                        fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
-                        isActive = true
-                    )
-                }
-            }
+    fun findUserByEmail(email: String): UserRecord? {
+        if (!supportsEmailColumn) return null
+        val sql = """
+            SELECT u.id, u.phone_number, u.email, u.full_name, u.role,
+                   EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
+            FROM app_users u
+            WHERE LOWER(u.email) = LOWER(?)
+            LIMIT 1
+        """.trimIndent()
+
+        return try {
+            querySingleUser(sql, email.trim(), includeEmail = true)
+        } catch (_: SQLException) {
+            supportsEmailColumn = false
+            null
         }
     }
 
     fun findUserById(userId: UUID): UserRecord? {
-        val sql = """
+        if (supportsEmailColumn) {
+            val sqlWithEmail = """
+                SELECT u.id, u.phone_number, u.email, u.full_name, u.role,
+                       EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
+                FROM app_users u
+                WHERE u.id = ?
+                LIMIT 1
+            """.trimIndent()
+
+            try {
+                return querySingleUser(sqlWithEmail, userId, includeEmail = true)
+            } catch (_: SQLException) {
+                supportsEmailColumn = false
+            }
+        }
+
+        val fallbackSql = """
             SELECT u.id, u.phone_number, u.full_name, u.role,
                    EXISTS (SELECT 1 FROM device_tokens dt WHERE dt.user_id = u.id) AS fcm_token_registered
             FROM app_users u
             WHERE u.id = ?
             LIMIT 1
         """.trimIndent()
-
-        dataSource.connection.use { conn ->
-            conn.prepareStatement(sql).use { stmt ->
-                stmt.setObject(1, userId)
-                stmt.executeQuery().use { rs ->
-                    if (!rs.next()) return null
-                    return UserRecord(
-                        id = rs.getObject("id", UUID::class.java),
-                        phoneE164 = rs.getString("phone_number"),
-                        fullName = rs.getString("full_name"),
-                        role = rs.getString("role"),
-                        fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
-                        isActive = true
-                    )
-                }
-            }
-        }
+        return querySingleUser(fallbackSql, userId, includeEmail = false)
     }
 
-    fun createUser(phoneE164: String, role: String, fullName: String? = null): UserRecord {
+    fun createUser(
+        phoneE164: String,
+        role: String,
+        fullName: String? = null,
+        email: String? = null
+    ): UserRecord {
         val id = UUID.randomUUID()
         val dbRole = if (role in setOf("LANDLORD", "AGENT", "CARETAKER")) role else "LANDLORD"
         val resolvedName = fullName?.trim()?.takeIf { it.isNotEmpty() } ?: "User ${phoneE164.takeLast(4)}"
-        val sql = """
+        val resolvedEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+        if (supportsEmailColumn) {
+            val sqlWithEmail = """
+                INSERT INTO app_users (id, phone_number, email, full_name, role)
+                VALUES (?, ?, ?, ?, ?)
+                RETURNING id, phone_number, email, full_name, role
+            """.trimIndent()
+
+            try {
+                dataSource.connection.use { conn ->
+                    conn.prepareStatement(sqlWithEmail).use { stmt ->
+                        stmt.setObject(1, id)
+                        stmt.setString(2, phoneE164)
+                        stmt.setString(3, resolvedEmail)
+                        stmt.setString(4, resolvedName)
+                        stmt.setString(5, dbRole)
+                        stmt.executeQuery().use { rs ->
+                            rs.next()
+                            return UserRecord(
+                                id = rs.getObject("id", UUID::class.java),
+                                phoneE164 = rs.getString("phone_number"),
+                                email = rs.getString("email"),
+                                fullName = rs.getString("full_name"),
+                                role = rs.getString("role"),
+                                fcmTokenRegistered = false,
+                                isActive = true
+                            )
+                        }
+                    }
+                }
+            } catch (_: SQLException) {
+                supportsEmailColumn = false
+            }
+        }
+
+        val fallbackSql = """
             INSERT INTO app_users (id, phone_number, full_name, role)
             VALUES (?, ?, ?, ?)
             RETURNING id, phone_number, full_name, role
         """.trimIndent()
 
         dataSource.connection.use { conn ->
-            conn.prepareStatement(sql).use { stmt ->
+            conn.prepareStatement(fallbackSql).use { stmt ->
                 stmt.setObject(1, id)
                 stmt.setString(2, phoneE164)
                 stmt.setString(3, resolvedName)
@@ -107,6 +171,7 @@ class AuthRepository(private val dataSource: DataSource) {
                     return UserRecord(
                         id = rs.getObject("id", UUID::class.java),
                         phoneE164 = rs.getString("phone_number"),
+                        email = resolvedEmail,
                         fullName = rs.getString("full_name"),
                         role = rs.getString("role"),
                         fcmTokenRegistered = false,
@@ -114,6 +179,26 @@ class AuthRepository(private val dataSource: DataSource) {
                     )
                 }
             }
+        }
+    }
+
+    fun updateUserEmail(userId: UUID, email: String) {
+        if (!supportsEmailColumn) return
+        val sql = """
+            UPDATE app_users
+            SET email = ?
+            WHERE id = ?
+        """.trimIndent()
+        try {
+            dataSource.connection.use { conn ->
+                conn.prepareStatement(sql).use { stmt ->
+                    stmt.setString(1, email.trim().lowercase())
+                    stmt.setObject(2, userId)
+                    stmt.executeUpdate()
+                }
+            }
+        } catch (_: SQLException) {
+            supportsEmailColumn = false
         }
     }
 
@@ -246,6 +331,30 @@ class AuthRepository(private val dataSource: DataSource) {
             conn.prepareStatement(sql).use { stmt ->
                 stmt.setObject(1, userId)
                 stmt.executeUpdate()
+            }
+        }
+    }
+
+    private fun querySingleUser(sql: String, param: Any, includeEmail: Boolean): UserRecord? {
+        dataSource.connection.use { conn ->
+            conn.prepareStatement(sql).use { stmt ->
+                when (param) {
+                    is UUID -> stmt.setObject(1, param)
+                    is String -> stmt.setString(1, param)
+                    else -> stmt.setObject(1, param)
+                }
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) return null
+                    return UserRecord(
+                        id = rs.getObject("id", UUID::class.java),
+                        phoneE164 = rs.getString("phone_number"),
+                        email = if (includeEmail) rs.getString("email") else null,
+                        fullName = rs.getString("full_name"),
+                        role = rs.getString("role"),
+                        fcmTokenRegistered = rs.getBoolean("fcm_token_registered"),
+                        isActive = true
+                    )
+                }
             }
         }
     }

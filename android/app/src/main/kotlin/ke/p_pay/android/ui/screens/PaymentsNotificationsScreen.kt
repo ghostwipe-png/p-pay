@@ -162,7 +162,7 @@ fun PaymentsNotificationsScreen(
                             value = paymentPhone,
                             onValueChange = { paymentPhone = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Payer Phone (+2547...)") },
+                            label = { Text("Payer Phone (07..., 011..., or +254...)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
                         )

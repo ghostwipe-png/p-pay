@@ -4,8 +4,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class RequestOtpRequest(
-    val phone: String,
-    val role: String? = null
+    val phone: String = "",
+    val role: String? = null,
+    val email: String? = null
 )
 
 @Serializable
@@ -17,8 +18,9 @@ data class RequestOtpResponse(
 
 @Serializable
 data class VerifyOtpRequest(
-    val phone: String,
-    val code: String
+    val phone: String = "",
+    val code: String,
+    val email: String? = null
 )
 
 @Serializable
@@ -37,7 +39,8 @@ data class AuthUserDto(
     val phone: String,
     val fullName: String?,
     val role: String,
-    val fcmTokenRegistered: Boolean
+    val fcmTokenRegistered: Boolean,
+    val email: String? = null
 )
 
 @Serializable
